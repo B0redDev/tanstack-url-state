@@ -1,6 +1,6 @@
 {
   "name": "tanstack-url-state",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "nuqs-style URL search state for TanStack Router, typed by each route's validateSearch",
   "license": "MIT",
   "type": "module",
@@ -40,14 +40,14 @@
     "access": "public"
   },
   "devDependencies": {
-    "@happy-dom/global-registrator": "^20.14.6",
-    "@tanstack/react-router": "^1.170.41",
-    "@types/bun": "^1.4.2",
-    "@types/react": "^19.3.0",
+    "@happy-dom/global-registrator": "^21.0.4",
+    "@tanstack/react-router": "^1.171.0",
+    "@types/bun": "^1.5.0",
+    "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
-    "react": "^19.3.0",
-    "react-dom": "^19.3.0",
-    "typescript": "^7.0.2",
-    "zod": "^4.6.5"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.1.2",
+    "zod": "^4.6.7"
   }
 }
