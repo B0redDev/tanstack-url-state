@@ -1,6 +1,7 @@
 import type { AnyRouter, ParsedLocation } from "@tanstack/react-router";
 
-export interface SearchStateOptions {
+/** `K`: the keys `reset` may name; the hooks accept those of their route. */
+export interface SearchStateOptions<K extends string = never> {
   /** `push` adds a history entry; default `replace`. */
   history?: "push" | "replace";
   /** Scroll to top after the update; default `false`. */
@@ -9,6 +10,8 @@ export interface SearchStateOptions {
   debounce?: number;
   /** Write the URL at once, then at most once per this many ms with the latest values. */
   throttle?: number;
+  /** Other keys every update puts back to their default, unless it sets them: `["page"]` for a filter. */
+  reset?: readonly K[];
 }
 
 interface Deferred {
@@ -226,7 +229,7 @@ export function enqueue(
   router: AnyRouter,
   routeId: string,
   patch: Record<string, unknown>,
-  options: SearchStateOptions,
+  options: SearchStateOptions<string>,
 ) {
   const queue = getQueue(router);
   const debounce = options.debounce ?? 0;

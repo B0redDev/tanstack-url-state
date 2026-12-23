@@ -30,7 +30,7 @@ type Patch<S, K extends keyof S> = { [P in K]?: S[P] | null };
 export function useSearchStates<R extends SearchRoute, const K extends keyof SearchOf<R> & string>(
   route: R,
   keys: readonly K[],
-  options: SearchStateOptions = {},
+  options: SearchStateOptions<keyof SearchOf<R> & string> = {},
 ) {
   type S = SearchOf<R>;
   const router = useRouter();
@@ -61,19 +61,24 @@ export function useSearchStates<R extends SearchRoute, const K extends keyof Sea
   const values = useSyncExternalStore(queue.subscribe, read, read) as Pick<S, K>;
 
   const { history, scroll, debounce, throttle } = options;
+  const resetKey = options.reset?.join("\0");
   const set = useCallback(
-    (update: Patch<S, K> | null | ((prev: Pick<S, K>) => Patch<S, K> | null), callOptions?: SearchStateOptions) => {
+    (
+      update: Patch<S, K> | null | ((prev: Pick<S, K>) => Patch<S, K> | null),
+      callOptions?: SearchStateOptions<keyof S & string>,
+    ) => {
       // Functional updates chain on values queued earlier in the same tick.
       const patch = typeof update === "function" ? update(read() as Pick<S, K>) : update;
-      return enqueue(router, route.id, patch ?? Object.fromEntries(stableKeys.map((key) => [key, null])), {
-        history,
-        scroll,
-        debounce,
-        throttle,
-        ...callOptions,
-      });
+      const reset: readonly string[] = callOptions?.reset ?? (resetKey ? resetKey.split("\0") : []);
+      const cleared = Object.fromEntries([...reset, ...(patch ? [] : stableKeys)].map((key) => [key, null]));
+      return enqueue(
+        router,
+        route.id,
+        { ...cleared, ...patch },
+        { history, scroll, debounce, throttle, ...callOptions },
+      );
     },
-    [router, route.id, read, stableKeys, history, scroll, debounce, throttle],
+    [router, route.id, read, stableKeys, history, scroll, debounce, throttle, resetKey],
   );
 
   return [values, set] as const;
@@ -83,12 +88,12 @@ export function useSearchStates<R extends SearchRoute, const K extends keyof Sea
 export function useSearchState<R extends SearchRoute, const K extends keyof SearchOf<R> & string>(
   route: R,
   key: K,
-  options?: SearchStateOptions,
+  options?: SearchStateOptions<keyof SearchOf<R> & string>,
 ) {
   type V = SearchOf<R>[K];
   const [values, setValues] = useSearchStates(route, [key], options);
   const set = useCallback(
-    (update: V | null | ((prev: V) => V | null), callOptions?: SearchStateOptions) =>
+    (update: V | null | ((prev: V) => V | null), callOptions?: SearchStateOptions<keyof SearchOf<R> & string>) =>
       setValues(
         (prev) =>
           ({

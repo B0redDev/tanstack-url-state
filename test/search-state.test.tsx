@@ -372,6 +372,117 @@ describe("leaving a page", () => {
   });
 });
 
+describe("reset", () => {
+  type ListRoute = SearchRoute & { types: { fullSearchSchema: { page: number; q?: string; sort?: string } } };
+
+  async function mountList(initialUrl: string) {
+    const seen = { q: undefined as string | undefined, page: 0, searchRenders: 0, setters: new Set<unknown>() };
+    const actions: {
+      setQ?: ReturnType<typeof useSearchState<ListRoute, "q">>[1];
+      setFilters?: ReturnType<typeof useSearchStates<ListRoute, "q" | "sort">>[1];
+      setPage?: ReturnType<typeof useSearchState<ListRoute, "page">>[1];
+    } = {};
+    const rootRoute = createRootRoute();
+    const useList = () => (useRouter().routesById as Record<string, unknown>)["/"] as ListRoute;
+    const SearchBox = memo(function SearchBox(): null {
+      const [q, setQ] = useSearchState(useList(), "q", { reset: ["page"] });
+      seen.q = q;
+      seen.searchRenders++;
+      seen.setters.add(setQ);
+      actions.setQ = setQ;
+      return null;
+    });
+    const list = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      ...searchParams({
+        page: z.number().default(1).catch(1),
+        q: z.string().optional().catch(undefined),
+        sort: z.string().optional().catch(undefined),
+      }),
+      component: function List(): ReactNode {
+        [seen.page, actions.setPage] = useSearchState(useList(), "page");
+        actions.setFilters = useSearchStates(useList(), ["q", "sort"], { reset: ["page"] })[1];
+        return <SearchBox />;
+      },
+    });
+    const history = createMemoryHistory({ initialEntries: [initialUrl] });
+    const router = createRouter({ routeTree: rootRoute.addChildren([list]), history });
+    const root = createRoot(document.createElement("div"));
+    roots.push(root);
+    await act(async () => {
+      await router.load();
+      root.render(<RouterProvider router={router} />);
+    });
+    return { router, history, seen, actions };
+  }
+
+  test("an update puts the reset keys back to their default in the same navigation", async () => {
+    const { router, history, seen, actions } = await mountList("/?page=4");
+    const before = history.length;
+    let flushed: Promise<void> | undefined;
+    act(() => {
+      flushed = actions.setQ?.("rome", { history: "push", debounce: 20 });
+    });
+    expect(seen).toMatchObject({ q: "rome", page: 1 });
+    await act(async () => {
+      await flushed;
+    });
+    expect(router.state.location.href).toBe("/?q=rome");
+    expect(history.length).toBe(before + 1);
+  });
+
+  test("a page set after the filter in the same tick wins; one set before it is reset", async () => {
+    const { router, actions } = await mountList("/?page=4");
+    await act(async () => {
+      void actions.setQ?.("rome");
+      await actions.setPage?.(2);
+    });
+    expect(router.state.location.search).toEqual({ q: "rome", page: 2 });
+    await act(async () => {
+      void actions.setPage?.(3);
+      await actions.setQ?.("milan");
+    });
+    expect(router.state.location.href).toBe("/?q=milan");
+  });
+
+  test("null resets the hook's own keys and the reset ones; a call can turn reset off", async () => {
+    const { router, actions } = await mountList("/?page=4&q=rome&sort=name");
+    await act(async () => {
+      await actions.setFilters?.({ sort: null }, { reset: [] });
+    });
+    expect(router.state.location.search).toEqual({ page: 4, q: "rome" });
+    await act(async () => {
+      await actions.setFilters?.(null);
+    });
+    expect(router.state.location.href).toBe("/");
+  });
+
+  test("a component that only resets a key does not render when it changes, and its setter is stable", async () => {
+    const { seen, actions } = await mountList("/");
+    seen.searchRenders = 0;
+    await act(async () => {
+      await actions.setPage?.(5);
+    });
+    expect(seen).toMatchObject({ page: 5, searchRenders: 0 });
+    await act(async () => {
+      await actions.setQ?.("rome");
+    });
+    expect(seen.searchRenders).toBe(1);
+    expect(seen.setters.size).toBe(1);
+  });
+
+  test("only keys of the route can be reset, and plain options still fit every hook", () => {
+    const options: SearchStateOptions = { debounce: 300 };
+    const check = (route: ListRoute) => {
+      // @ts-expect-error `nope` is not a search param of the route
+      useSearchState(route, "q", { reset: ["nope"] });
+      useSearchState(route, "q", options);
+    };
+    expect(check).toBeFunction();
+  });
+});
+
 describe("regressions", () => {
   test("a debounced update is dropped when the user navigates to another path", async () => {
     const context = setup();

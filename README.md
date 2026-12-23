@@ -59,6 +59,7 @@ Options, per hook or per call:
 | `scroll` | `false` | Scroll to the top after the update. |
 | `debounce` | `0` | Milliseconds without updates to wait before writing the URL: for typing. |
 | `throttle` | `0` | At most one URL write in this many milliseconds, the first at once: for sliders and dragging. |
+| `reset` | none | Other keys of the route that every update puts back to their default, unless it sets them itself. |
 
 The state updates immediately with both; if both are set, `debounce` wins. An update without either is written at once, together with any that are waiting: pass `{ debounce: 0 }` when the user presses Enter.
 
@@ -76,6 +77,7 @@ export const Route = createFileRoute("/videos")({
 ```
 
 - `pagination({ perPage, maxPerPage })` gives `page` and `perPage` with defaults (kept out of the URL) and a fallback for junk such as `?page=abc`.
+- A new filter should start from the first page: `useSearchState(Route, "q", { reset: ["page"] })` does so in the same navigation, and the component does not render when only `page` changes. Pass `{ reset: [] }` to one call to keep the page.
 - `sortParam(sorts, fallback?)` accepts `field` and `-field` (descending) for every field in `sorts`, which may list bare or signed names; anything else reads as `fallback`, or as no sort.
 
 `searchDefaults(schema)` returns what a search schema yields for an empty URL, if you need the defaults elsewhere.
