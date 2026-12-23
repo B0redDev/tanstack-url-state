@@ -15,3 +15,20 @@ jobs:
       - run: bun run typecheck
       - run: bun test
       - run: bun run build
+
+  peers:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        react: [18, 19]
+        router: [1.170.0, latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: >-
+          bun add -d @tanstack/react-router@${{ matrix.router }}
+          react@${{ matrix.react }} react-dom@${{ matrix.react }}
+          @types/react@${{ matrix.react }} @types/react-dom@${{ matrix.react }}
+      - run: bun run typecheck
+      - run: bun test
