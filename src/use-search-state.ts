@@ -2,7 +2,7 @@ import { replaceEqualDeep, useMatches, useRouter } from "@tanstack/react-router"
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 
 import { searchDefaults } from "./defaults.js";
-import { enqueue, getQueue, isEmpty } from "./queue.js";
+import { enqueue, findMatch, getQueue, isEmpty, unsent } from "./queue.js";
 import type { SearchStateOptions } from "./queue.js";
 
 export type { SearchStateOptions } from "./queue.js";
@@ -46,15 +46,11 @@ export function useSearchStates<R extends SearchRoute, const K extends keyof Sea
   const read = useMemo(() => {
     let last: Record<string, unknown> | undefined;
     return () => {
-      const { matches } = router.state;
-      const search = (matches.find((match) => match.routeId === route.id) ?? matches[matches.length - 1])?.search;
+      const match = findMatch(router, route.id);
       const next: Record<string, unknown> = {};
       for (const key of stableKeys) {
-        next[key] = key in queue.pending
-          ? isEmpty(queue.pending[key])
-            ? defaults[key]
-            : queue.pending[key]
-          : (search as Record<string, unknown> | undefined)?.[key];
+        const source = unsent(queue, key, match);
+        next[key] = !source ? match?.search[key] : isEmpty(source[key]) ? defaults[key] : source[key];
       }
       return (last = replaceEqualDeep(last, next));
     };
@@ -69,7 +65,7 @@ export function useSearchStates<R extends SearchRoute, const K extends keyof Sea
     (update: Patch<S, K> | null | ((prev: Pick<S, K>) => Patch<S, K> | null), callOptions?: SearchStateOptions) => {
       // Functional updates chain on values queued earlier in the same tick.
       const patch = typeof update === "function" ? update(read() as Pick<S, K>) : update;
-      return enqueue(router, patch ?? Object.fromEntries(stableKeys.map((key) => [key, null])), {
+      return enqueue(router, route.id, patch ?? Object.fromEntries(stableKeys.map((key) => [key, null])), {
         history,
         scroll,
         debounce,
@@ -77,7 +73,7 @@ export function useSearchStates<R extends SearchRoute, const K extends keyof Sea
         ...callOptions,
       });
     },
-    [router, read, stableKeys, history, scroll, debounce, throttle],
+    [router, route.id, read, stableKeys, history, scroll, debounce, throttle],
   );
 
   return [values, set] as const;

@@ -46,7 +46,7 @@ function SettingsRoute() {
 - **Batched:** updates in the same tick (or inside a `debounce` window) become one navigation.
 - **Removal:** `null`, `undefined`, `""` and `[]` remove the key, which then reads as its default.
 - **Few renders:** an update renders the components reading its keys once, setters keep their identity, and values keep theirs while their contents are equal. An update that leaves the URL as it is does not run the loaders again.
-- **Bound to the page:** the `#hash` and history state are kept, and `useBlocker` is not asked, since the user stays on the page. Updates still waiting when the user goes to another path are dropped, so a debounced search never lands on the next page.
+- **Bound to the page:** the `#hash` and history state are kept, and `useBlocker` is not asked, since the user stays on the page. When the user goes to another path, updates still waiting are dropped, so a debounced search never lands on the next page. Those made through the `Route` of a layout that stays go along: use the layout's own `Route` for its params.
 - **Setters return a promise** that resolves once the URL holds the update (or the update was dropped), or rejects with the router's error if the navigation fails (the state then reads the URL again).
 
 The hooks read the match of the route you pass, so a layout can read its child's params. When that route is not active they read the deepest active match.

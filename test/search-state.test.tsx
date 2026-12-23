@@ -9,7 +9,7 @@ import {
   useBlocker,
   useRouter,
 } from "@tanstack/react-router";
-import { act, memo } from "react";
+import { act as reactAct, memo } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -17,7 +17,7 @@ import { renderToString } from "react-dom/server";
 import { z } from "zod";
 
 import { searchDefaults, searchParams, useSearchState, useSearchStates } from "../src/index.js";
-import type { SearchRoute } from "../src/index.js";
+import type { SearchRoute, SearchStateOptions } from "../src/index.js";
 
 const shape = {
   tab: z.enum(["models", "services"]).default("models").catch("models"),
@@ -47,6 +47,32 @@ interface SetupOptions {
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// React 18 renders only when `act` ends, and the router resolves a navigation once it has rendered:
+// awaiting one inside `act` would never finish, so async callbacks run across several short ones.
+function act(callback: () => void): void;
+function act(callback: () => Promise<void>): Promise<void>;
+function act(callback: () => void | Promise<void>) {
+  let result = undefined as void | Promise<void>;
+  reactAct(() => {
+    result = callback();
+  });
+  if (!(result instanceof Promise)) {
+    return;
+  }
+  const promise = result;
+  let settled = false;
+  const settle = () => {
+    settled = true;
+  };
+  promise.then(settle, settle);
+  return (async () => {
+    do {
+      await reactAct(() => sleep(1));
+    } while (!settled);
+    return promise;
+  })();
+}
 
 function setup(initialUrl = "/", options: SetupOptions = {}) {
   const seen: {
@@ -231,6 +257,121 @@ describe("useSearchStates", () => {
   });
 });
 
+describe("leaving a page", () => {
+  // `/$site` is a layout with its own `lang`; its child page `list` has `q`.
+  function setupLayout() {
+    const seen: { lang?: string; q?: string } = {};
+    const actions: {
+      setLang?: (value: string, options?: SearchStateOptions) => Promise<void>;
+      setQ?: (value: string, options?: SearchStateOptions) => Promise<void>;
+    } = {};
+    const rootRoute = createRootRoute();
+    const site = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/$site",
+      ...searchParams({ lang: z.string().default("it").catch("it") }),
+      component: function Site(): ReactNode {
+        [seen.lang, actions.setLang] = useSearchState(site as SearchRoute as LangRoute, "lang");
+        return <Outlet />;
+      },
+    });
+    const list = createRoute({
+      getParentRoute: () => site,
+      path: "list",
+      ...searchParams({ q: z.string().optional().catch(undefined) }),
+      loader: ({ params }) => (params.site === "slow" ? sleep(80) : undefined),
+      component: function List(): ReactNode {
+        [seen.q, actions.setQ] = useSearchState(list as SearchRoute as QRoute, "q");
+        return null;
+      },
+    });
+    const other = createRoute({ getParentRoute: () => site, path: "other", loader: () => sleep(80) });
+    const history = createMemoryHistory({ initialEntries: ["/a/list"] });
+    const router = createRouter({ routeTree: rootRoute.addChildren([site.addChildren([list, other])]), history });
+    return { router, seen, actions };
+  }
+  type LangRoute = SearchRoute & { types: { fullSearchSchema: { lang: string } } };
+  type QRoute = SearchRoute & { types: { fullSearchSchema: { q?: string } } };
+
+  async function mountLayout() {
+    const context = setupLayout();
+    const root = createRoot(document.createElement("div"));
+    roots.push(root);
+    await act(async () => {
+      await context.router.load();
+      root.render(<RouterProvider router={context.router} />);
+    });
+    const go = (href: string) => context.router.navigate({ to: href } as never);
+    return { ...context, go };
+  }
+
+  test("an update of a layout that stays goes along to the next page; the page's own does not", async () => {
+    const { router, seen, actions, go } = await mountLayout();
+    await act(async () => {
+      const q = actions.setQ?.("rome");
+      const lang = actions.setLang?.("en");
+      await go("/a/other");
+      await Promise.all([q, lang]);
+    });
+    expect(router.state.location.href).toBe("/a/other?lang=en");
+    expect(seen.lang).toBe("en");
+  });
+
+  test("the same route with other path params is another page", async () => {
+    const { router, seen, actions, go } = await mountLayout();
+    await act(async () => {
+      const q = actions.setQ?.("rome", { debounce: 40 });
+      const lang = actions.setLang?.("en", { debounce: 40 });
+      await go("/b/list");
+      await Promise.all([q, lang]);
+      await sleep(60);
+    });
+    expect(router.state.location.href).toBe("/b/list");
+    expect(seen).toEqual({ lang: "it", q: undefined });
+  });
+
+  test("the page being left keeps showing the update until the next one is on screen", async () => {
+    const { router, seen, actions, go } = await mountLayout();
+    act(() => {
+      actions.setQ?.("rome", { debounce: 20 });
+    });
+    let left: Promise<void> | undefined;
+    await act(async () => {
+      left = go("/slow/list");
+      await sleep(40);
+    });
+    expect(seen.q).toBe("rome");
+    await act(async () => {
+      await left;
+    });
+    expect(router.state.location.href).toBe("/slow/list");
+    expect(seen.q).toBeUndefined();
+  });
+
+  test("coming back before the next page is on screen shows the URL again", async () => {
+    const { router, seen, actions, go } = await mountLayout();
+    await act(async () => {
+      actions.setQ?.("rome", { debounce: 20 });
+      void go("/slow/list");
+      await sleep(40);
+      await go("/a/list");
+    });
+    expect(router.state.location.href).toBe("/a/list");
+    expect(seen.q).toBeUndefined();
+  });
+
+  test("an update made while the next page is loading is not written there", async () => {
+    const { router, actions, go } = await mountLayout();
+    await act(async () => {
+      const left = go("/slow/list");
+      await sleep(10);
+      await actions.setQ?.("rome");
+      await left;
+    });
+    expect(router.state.location.href).toBe("/slow/list");
+  });
+});
+
 describe("regressions", () => {
   test("a debounced update is dropped when the user navigates to another path", async () => {
     const context = setup();
@@ -388,6 +529,7 @@ describe("regressions", () => {
   });
 
   test("setting a value the URL already has does not run the loader again", async () => {
+    // Older routers load twice on mount, so the count starts after it.
     let loads = 0;
     const context = setup("/?q=rome", {
       loader: () => {
@@ -395,20 +537,20 @@ describe("regressions", () => {
       },
     });
     await mount(context);
-    expect(loads).toBe(1);
+    loads = 0;
     await act(async () => {
       await context.actions.set?.({ q: "rome" });
     });
     await act(async () => {
       await context.actions.set?.({ tab: "models" });
     });
-    expect(loads).toBe(1);
+    expect(loads).toBe(0);
 
     // The loader does react to a real change, so the checks above are not vacuous.
     await act(async () => {
       await context.actions.set?.({ q: "milan" });
     });
-    expect(loads).toBe(2);
+    expect(loads).toBe(1);
   });
 
   test("an array keeps its identity once the URL holds it", async () => {

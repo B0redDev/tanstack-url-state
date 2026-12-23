@@ -1,4 +1,4 @@
-import type { AnyRouter } from "@tanstack/react-router";
+import type { AnyRouter, ParsedLocation } from "@tanstack/react-router";
 
 export interface SearchStateOptions {
   /** `push` adds a history entry; default `replace`. */
@@ -17,15 +17,25 @@ interface Deferred {
   reject: (error: unknown) => void;
 }
 
+/** The route match an update was made for: the same route with other path params is another page. */
+interface Owner {
+  routeId: string;
+  pathname: string;
+}
+
 /** The pending updates of one router: search params are global to the URL. */
 export interface Queue {
   router: AnyRouter;
   /** Optimistic values not yet in the URL. */
   pending: Record<string, unknown>;
+  /** Dropped values, which the page being left shows until the next one replaces it. */
+  leaving: Record<string, unknown>;
+  /** Who set each pending or leaving key last. */
+  owners: Map<string, Owner | undefined>;
   /** The navigation the pending values will become; `null` when none is scheduled. */
   queued: { push: boolean; scroll: boolean; done: Deferred } | null;
-  /** Pathname the pending values were written for; leaving it drops them. */
-  pathname: string | undefined;
+  /** Subscribed to the router's navigations. */
+  watching: boolean;
   timer: ReturnType<typeof setTimeout> | undefined;
   /** When the timer fires (ms epoch); a fixed deadline is never postponed, only brought forward. */
   due: number;
@@ -49,8 +59,10 @@ export function getQueue(router: AnyRouter): Queue {
     queue = {
       router,
       pending: EMPTY,
+      leaving: EMPTY,
+      owners: new Map(),
       queued: null,
-      pathname: undefined,
+      watching: false,
       timer: undefined,
       due: 0,
       fixed: false,
@@ -88,8 +100,41 @@ function deferred(): Deferred {
   return { promise, resolve, reject };
 }
 
-/** The user went to another pathname: the updates were meant for the page they left. */
-function drop(queue: Queue) {
+/** The match a hook reads: its route's, or the deepest one when that route is not active. */
+export function findMatch(router: AnyRouter, routeId: string) {
+  const { matches } = router.state;
+  return matches.find((match) => match.routeId === routeId) ?? matches[matches.length - 1];
+}
+
+const owns = (owner: Owner | undefined, match: Owner | undefined) =>
+  owner?.routeId === match?.routeId && owner?.pathname === match?.pathname;
+
+/** The values holding an update of `key` that the reader of `match` sees before the URL does. */
+export function unsent(queue: Queue, key: string, match: Owner | undefined) {
+  if (key in queue.pending) {
+    return queue.pending;
+  }
+  return key in queue.leaving && owns(queue.owners.get(key), match) ? queue.leaving : undefined;
+}
+
+/** Drops the updates made for matches that `location` leaves; those of a shared layout go along. */
+function leave(queue: Queue, location: ParsedLocation) {
+  const { router, pending } = queue;
+  if (pending === EMPTY || location.pathname === router.state.resolvedLocation?.pathname) {
+    return;
+  }
+  const matches = router.matchRoutes(location);
+  const kept: Record<string, unknown> = {};
+  const left: Record<string, unknown> = {};
+  for (const key of Object.keys(pending)) {
+    const stays = matches.some((match) => owns(queue.owners.get(key), match));
+    (stays ? kept : left)[key] = pending[key];
+  }
+  queue.leaving = { ...queue.leaving, ...left };
+  if (Object.keys(kept).length > 0) {
+    queue.pending = kept;
+    return;
+  }
   clearTimeout(queue.timer);
   queue.timer = undefined;
   queue.fixed = false;
@@ -97,17 +142,33 @@ function drop(queue: Queue) {
   queue.pending = EMPTY;
   queue.queued = null;
   queue.inflight.clear();
-  emit(queue);
   for (const done of waiting) {
     done.resolve();
   }
 }
 
+function watch(queue: Queue) {
+  queue.watching = true;
+  queue.router.subscribe("onBeforeNavigate", ({ toLocation }) => leave(queue, toLocation));
+  // The next page is on screen, or the user came back to this one: the URL is right again.
+  queue.router.subscribe("onResolved", () => {
+    if (queue.leaving !== EMPTY) {
+      queue.leaving = EMPTY;
+      emit(queue);
+    }
+  });
+}
+
 // Runs from a timer, so it never throws: a failed navigation rejects the setters' promise instead.
 async function flush(queue: Queue) {
   const { router } = queue;
+  // Updates made by the old page while the next one was already loading.
+  leave(queue, router.latestLocation);
   const sent = queue.pending;
-  const job = queue.queued!;
+  const job = queue.queued;
+  if (!job) {
+    return;
+  }
   queue.timer = undefined;
   queue.fixed = false;
   queue.lastFlush = Date.now();
@@ -161,20 +222,25 @@ function schedule(queue: Queue, due: number, fixed: boolean) {
 }
 
 /** Merge a patch into the pending values and schedule one navigation; resolves when the URL holds it. */
-export function enqueue(router: AnyRouter, patch: Record<string, unknown>, options: SearchStateOptions) {
+export function enqueue(
+  router: AnyRouter,
+  routeId: string,
+  patch: Record<string, unknown>,
+  options: SearchStateOptions,
+) {
   const queue = getQueue(router);
   const debounce = options.debounce ?? 0;
   const throttle = options.throttle ?? 0;
   const now = Date.now();
 
-  if (queue.pathname === undefined && !router.isServer) {
-    router.subscribe("onBeforeNavigate", ({ toLocation }) => {
-      if (toLocation.pathname !== queue.pathname && (queue.pending !== EMPTY || queue.inflight.size > 0)) {
-        drop(queue);
-      }
-    });
+  if (!queue.watching && !router.isServer) {
+    watch(queue);
   }
-  queue.pathname = router.latestLocation.pathname;
+  const match = findMatch(router, routeId);
+  const owner = match && { routeId: match.routeId, pathname: match.pathname };
+  for (const key of Object.keys(patch)) {
+    queue.owners.set(key, owner);
+  }
 
   queue.pending = { ...queue.pending, ...patch };
   queue.queued = {

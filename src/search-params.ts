@@ -13,7 +13,8 @@ export function searchParams<T extends z.core.$ZodLooseShape>(shape: T) {
   return {
     validateSearch: schema,
     search: {
-      middlewares: [stripSearchParams<z.output<typeof schema>>(searchDefaults(schema) as never)],
+      // `any`: a middleware is typed by the route's full search, which includes its parents' params.
+      middlewares: [stripSearchParams<any>(searchDefaults(schema))],
     },
   };
 }
