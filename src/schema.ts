@@ -1,24 +1,6 @@
 // zod-only building blocks; no router or React import, so they bundle on their own.
 import { z } from "zod";
 
-const defaultsCache = new WeakMap<object, Record<string, unknown>>();
-
-/** Values a route search schema falls back to when a key is missing from the URL. */
-export function searchDefaults(schema: unknown): Record<string, unknown> {
-  if (!(schema instanceof z.ZodObject)) {
-    return {};
-  }
-  let defaults = defaultsCache.get(schema);
-  if (!defaults) {
-    // zod 4 `.partial()` keeps `.default()`s, so this yields exactly the defaulted keys.
-    defaults = Object.fromEntries(
-      Object.entries(schema.partial().parse({})).filter(([, value]) => value !== undefined),
-    );
-    defaultsCache.set(schema, defaults);
-  }
-  return defaults;
-}
-
 export interface PaginationOptions {
   /** Default page size, kept out of the URL; default 20. */
   perPage?: number;

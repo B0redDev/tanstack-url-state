@@ -21,6 +21,73 @@ describe("sortParam", () => {
   });
 });
 
+describe("searchDefaults", () => {
+  test("a required key next to a defaulted one reports only the default", () => {
+    const schema = z.object({ id: z.string(), tab: z.string().default("a"), q: z.string().optional() });
+    expect(searchDefaults(schema)).toEqual({ tab: "a" });
+  });
+
+  test("a key with only a catch reports its fallback", () => {
+    expect(searchDefaults(z.object({ n: z.number().catch(3) }))).toEqual({ n: 3 });
+  });
+
+  test("a refined object that needs a key still yields nothing instead of throwing", () => {
+    const schema = z
+      .object({ id: z.string(), tab: z.string().default("a") })
+      .refine((value) => value.id !== "x");
+    expect(searchDefaults(schema)).toEqual({});
+  });
+
+  test("a refined object that accepts {} reports its defaults", () => {
+    const schema = z.object({ tab: z.string().default("a") }).refine(() => true);
+    expect(searchDefaults(schema)).toEqual({ tab: "a" });
+  });
+
+  test("a hand-written Standard Schema object", () => {
+    const schema = {
+      "~standard": { version: 1, vendor: "test", validate: () => ({ value: { tab: "a", q: undefined } }) },
+    };
+    expect(searchDefaults(schema)).toEqual({ tab: "a" });
+  });
+
+  test("a plain function", () => {
+    expect(searchDefaults((input: Record<string, unknown>) => ({ page: 1, ...input }))).toEqual({ page: 1 });
+  });
+
+  test("a function that throws yields nothing", () => {
+    expect(
+      searchDefaults(() => {
+        throw new Error("nope");
+      }),
+    ).toEqual({});
+  });
+
+  test("an async validator yields nothing and leaves no unhandled rejection", async () => {
+    const rejected: unknown[] = [];
+    const onRejection = (reason: unknown) => rejected.push(reason);
+    process.on("unhandledRejection", onRejection);
+    try {
+      expect(searchDefaults(async () => ({ page: 1 }))).toEqual({});
+      expect(searchDefaults(async () => Promise.reject(new Error("late")))).toEqual({});
+      const turn = Promise.withResolvers<void>();
+      setImmediate(turn.resolve); // unhandled rejections surface on the next event-loop turn
+      await turn.promise;
+      expect(rejected).toEqual([]);
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+  });
+
+  test("anything else, and the same schema twice", () => {
+    expect(searchDefaults(undefined)).toEqual({});
+    expect(searchDefaults(null)).toEqual({});
+    expect(searchDefaults("x")).toEqual({});
+    expect(searchDefaults({})).toEqual({});
+    const schema = z.object({ tab: z.string().default("a") });
+    expect(searchDefaults(schema)).toBe(searchDefaults(schema));
+  });
+});
+
 describe("pagination", () => {
   test("defaults are what searchDefaults reports, so they stay out of the URL", () => {
     const schema = z.object({ ...pagination(), sort: sortParam(["name"], "name") });

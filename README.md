@@ -38,13 +38,18 @@ function SettingsRoute() {
   setSection("services");
   setFilters({ q: "rome" }, { debounce: 300 });
   setFilters((prev) => ({ q: prev.q ? null : "rome" }));
+  setFilters(null); // both keys back to their defaults
 }
 ```
 
 - **Optimistic:** every hook reading a key sees the new value at once, before the URL changes.
 - **Batched:** updates in the same tick (or inside a `debounce` window) become one navigation.
 - **Removal:** `null`, `undefined`, `""` and `[]` remove the key, which then reads as its default.
-- **Setters return a promise** that resolves once the URL holds the update, or rejects with the router's error if the navigation fails (the state then reads the URL again).
+- **Few renders:** an update renders the components reading its keys once, setters keep their identity, and values keep theirs while their contents are equal. An update that leaves the URL as it is does not run the loaders again.
+- **Bound to the page:** the `#hash` and history state are kept, and `useBlocker` is not asked, since the user stays on the page. Updates still waiting when the user goes to another path are dropped, so a debounced search never lands on the next page.
+- **Setters return a promise** that resolves once the URL holds the update (or the update was dropped), or rejects with the router's error if the navigation fails (the state then reads the URL again).
+
+The hooks read the match of the route you pass, so a layout can read its child's params. When that route is not active they read the deepest active match.
 
 Options, per hook or per call:
 
@@ -52,7 +57,10 @@ Options, per hook or per call:
 | --- | --- | --- |
 | `history` | `"replace"` | `"push"` adds a history entry: use it for real navigation steps. |
 | `scroll` | `false` | Scroll to the top after the update. |
-| `debounce` | `0` | Milliseconds to wait before writing the URL; the state updates immediately. |
+| `debounce` | `0` | Milliseconds without updates to wait before writing the URL: for typing. |
+| `throttle` | `0` | At most one URL write in this many milliseconds, the first at once: for sliders and dragging. |
+
+The state updates immediately with both; if both are set, `debounce` wins. An update without either is written at once, together with any that are waiting: pass `{ debounce: 0 }` when the user presses Enter.
 
 ## Lists: pagination and sort
 
@@ -70,11 +78,15 @@ export const Route = createFileRoute("/videos")({
 - `pagination({ perPage, maxPerPage })` gives `page` and `perPage` with defaults (kept out of the URL) and a fallback for junk such as `?page=abc`.
 - `sortParam(sorts, fallback?)` accepts `field` and `-field` (descending) for every field in `sorts`, which may list bare or signed names; anything else reads as `fallback`, or as no sort.
 
-`searchDefaults(schema)` returns the defaulted keys of a zod object schema, if you need them elsewhere.
+`searchDefaults(schema)` returns what a search schema yields for an empty URL, if you need the defaults elsewhere.
+
+## Other validators
+
+`searchParams`, `pagination` and `sortParam` build zod schemas. The hooks work with any `validateSearch` the router accepts: Valibot, ArkType or another [Standard Schema](https://standardschema.dev), or a plain function. Add `stripSearchParams(searchDefaults(schema))` to the route's `search.middlewares` to keep defaults out of the URL.
 
 ## Bundle size
 
-ESM only, one module per concern, `"sideEffects": false`: you ship what you import. The schema helpers (`pagination`, `sortParam`, `searchDefaults`) need only `zod`; `searchParams` adds the router's `stripSearchParams`; the hooks need React and the router and never pull the route helpers. A test bundles each group to keep it that way.
+ESM only, one module per concern, `"sideEffects": false`: you ship what you import. `searchDefaults` needs nothing; `pagination` and `sortParam` need only `zod`; `searchParams` adds the router's `stripSearchParams`; the hooks need React and the router, and pull neither `zod` nor the route helpers. A test bundles each group to keep it that way.
 
 ## License
 

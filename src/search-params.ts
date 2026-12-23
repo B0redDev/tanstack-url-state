@@ -1,7 +1,7 @@
 import { stripSearchParams } from "@tanstack/react-router";
 import { z } from "zod";
 
-import { searchDefaults } from "./schema.js";
+import { searchDefaults } from "./defaults.js";
 
 /**
  * Route search options from a zod shape: `validateSearch` (parsing + types) and a middleware

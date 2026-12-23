@@ -25,9 +25,18 @@ const imports = (code: string) =>
   [...new Set([...code.matchAll(/from\s+["']([^"']+)["']/g)].map((match) => match[1]))].sort();
 
 describe("tree-shaking", () => {
-  test("schema helpers depend on zod alone", async () => {
-    const code = await bundle(["pagination", "sortParam", "searchDefaults"]);
+  test("searchDefaults imports nothing", async () => {
+    expect(imports(await bundle(["searchDefaults"]))).toEqual([]);
+  });
+
+  test("pagination and sortParam depend on zod alone", async () => {
+    const code = await bundle(["pagination", "sortParam"]);
     expect(imports(code)).toEqual(["zod"]);
+  });
+
+  test("the hooks need react and the router, not zod", async () => {
+    const code = await bundle(["useSearchState", "useSearchStates"]);
+    expect(imports(code)).toEqual(["@tanstack/react-router", "react"]);
   });
 
   test("searchParams adds the router's strip middleware, not React", async () => {
