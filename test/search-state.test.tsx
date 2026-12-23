@@ -9,7 +9,7 @@ import {
   useBlocker,
   useRouter,
 } from "@tanstack/react-router";
-import { act as reactAct, memo } from "react";
+import { act as reactAct, memo, useEffect } from "react";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -257,54 +257,55 @@ describe("useSearchStates", () => {
   });
 });
 
+// `/$site` is a layout with its own `lang`; its child page `list` has `q`.
+function setupLayout() {
+  const seen: { lang?: string; q?: string } = {};
+  const actions: {
+    setLang?: (value: string, options?: SearchStateOptions) => Promise<void>;
+    setQ?: (value: string, options?: SearchStateOptions) => Promise<void>;
+  } = {};
+  const rootRoute = createRootRoute();
+  const site = createRoute({
+    getParentRoute: () => rootRoute,
+    path: "/$site",
+    ...searchParams({ lang: z.string().default("it").catch("it") }),
+    component: function Site(): ReactNode {
+      [seen.lang, actions.setLang] = useSearchState(site as SearchRoute as LangRoute, "lang");
+      return <Outlet />;
+    },
+  });
+  const list = createRoute({
+    getParentRoute: () => site,
+    path: "list",
+    ...searchParams({ q: z.string().optional().catch(undefined) }),
+    loaderDeps: ({ search }) => search,
+    loader: ({ params }) => (params.site === "slow" ? sleep(80) : undefined),
+    component: function List(): ReactNode {
+      [seen.q, actions.setQ] = useSearchState(list as SearchRoute as QRoute, "q");
+      return null;
+    },
+  });
+  const other = createRoute({ getParentRoute: () => site, path: "other", loader: () => sleep(80) });
+  const history = createMemoryHistory({ initialEntries: ["/a/list"] });
+  const router = createRouter({ routeTree: rootRoute.addChildren([site.addChildren([list, other])]), history });
+  return { router, seen, actions };
+}
+type LangRoute = SearchRoute & { types: { fullSearchSchema: { lang: string } } };
+type QRoute = SearchRoute & { types: { fullSearchSchema: { q?: string } } };
+
+async function mountLayout() {
+  const context = setupLayout();
+  const root = createRoot(document.createElement("div"));
+  roots.push(root);
+  await act(async () => {
+    await context.router.load();
+    root.render(<RouterProvider router={context.router} />);
+  });
+  const go = (href: string) => context.router.navigate({ to: href } as never);
+  return { ...context, go };
+}
+
 describe("leaving a page", () => {
-  // `/$site` is a layout with its own `lang`; its child page `list` has `q`.
-  function setupLayout() {
-    const seen: { lang?: string; q?: string } = {};
-    const actions: {
-      setLang?: (value: string, options?: SearchStateOptions) => Promise<void>;
-      setQ?: (value: string, options?: SearchStateOptions) => Promise<void>;
-    } = {};
-    const rootRoute = createRootRoute();
-    const site = createRoute({
-      getParentRoute: () => rootRoute,
-      path: "/$site",
-      ...searchParams({ lang: z.string().default("it").catch("it") }),
-      component: function Site(): ReactNode {
-        [seen.lang, actions.setLang] = useSearchState(site as SearchRoute as LangRoute, "lang");
-        return <Outlet />;
-      },
-    });
-    const list = createRoute({
-      getParentRoute: () => site,
-      path: "list",
-      ...searchParams({ q: z.string().optional().catch(undefined) }),
-      loader: ({ params }) => (params.site === "slow" ? sleep(80) : undefined),
-      component: function List(): ReactNode {
-        [seen.q, actions.setQ] = useSearchState(list as SearchRoute as QRoute, "q");
-        return null;
-      },
-    });
-    const other = createRoute({ getParentRoute: () => site, path: "other", loader: () => sleep(80) });
-    const history = createMemoryHistory({ initialEntries: ["/a/list"] });
-    const router = createRouter({ routeTree: rootRoute.addChildren([site.addChildren([list, other])]), history });
-    return { router, seen, actions };
-  }
-  type LangRoute = SearchRoute & { types: { fullSearchSchema: { lang: string } } };
-  type QRoute = SearchRoute & { types: { fullSearchSchema: { q?: string } } };
-
-  async function mountLayout() {
-    const context = setupLayout();
-    const root = createRoot(document.createElement("div"));
-    roots.push(root);
-    await act(async () => {
-      await context.router.load();
-      root.render(<RouterProvider router={context.router} />);
-    });
-    const go = (href: string) => context.router.navigate({ to: href } as never);
-    return { ...context, go };
-  }
-
   test("an update of a layout that stays goes along to the next page; the page's own does not", async () => {
     const { router, seen, actions, go } = await mountLayout();
     await act(async () => {
@@ -369,6 +370,117 @@ describe("leaving a page", () => {
       await left;
     });
     expect(router.state.location.href).toBe("/slow/list");
+  });
+});
+
+// Interleavings a model checker (TLA-ts) found in the queue.
+describe("races with a navigation that is loading", () => {
+  test("a value set again while its first write is loading is not lost", async () => {
+    const context = setup("/?q=one", { loader: () => sleep(60) });
+    await mount(context);
+    await act(async () => {
+      void context.actions.set?.({ q: "two" });
+      await sleep(10);
+      void context.actions.set?.({ q: "three" });
+      await sleep(10);
+      // Both writes finish loading before this one is due.
+      await context.actions.set?.({ q: "two" }, { debounce: 200 });
+    });
+    expect(context.router.state.location.href).toBe("/?q=two");
+    expect(context.seen.values?.q).toBe("two");
+  });
+
+  test("setting the same value again while it is loading does not show the old one", async () => {
+    const context = setup("/?q=one", { loader: () => sleep(150) });
+    await mount(context);
+    let settled: Promise<void> | undefined;
+    await act(async () => {
+      void context.actions.set?.({ q: "two" });
+      await sleep(10);
+      settled = context.actions.set?.({ q: "two" });
+      await sleep(20);
+    });
+    expect(context.router.state.isLoading).toBe(true);
+    expect(context.seen.values?.q).toBe("two");
+    await act(async () => {
+      await settled;
+    });
+    expect(context.router.state.location.href).toBe("/?q=two");
+    expect(context.seen.values?.q).toBe("two");
+  });
+
+  test("a debounced update made while the next page is loading is dropped even if the page is ready first", async () => {
+    const { router, seen, actions, go } = await mountLayout();
+    await act(async () => {
+      const left = go("/slow/list");
+      await sleep(10);
+      void actions.setQ?.("rome", { debounce: 250 });
+      await left;
+    });
+    expect(seen.q).toBeUndefined();
+    await act(async () => {
+      await sleep(300);
+    });
+    expect(router.state.location.href).toBe("/slow/list");
+  });
+
+  test("a layout's update already written does not undo the link that follows it", async () => {
+    const { router, seen, actions, go } = await mountLayout();
+    await act(async () => {
+      await go("/slow/list");
+    });
+    await act(async () => {
+      void actions.setLang?.("en");
+      await sleep(10);
+      void actions.setQ?.("rome", { debounce: 30 });
+      await router.navigate({ to: "/slow/other", search: { lang: "de" } } as never);
+      await sleep(60);
+    });
+    expect(router.state.location.href).toBe("/slow/other?lang=de");
+    expect(seen.lang).toBe("de");
+  });
+
+  test("an update made on mount by a page that redirects at once stays behind", async () => {
+    const seen: { q?: string } = {};
+    const rootRoute = createRootRoute();
+    const useRoute = (id: string) => (useRouter().routesById as Record<string, unknown>)[id] as TestRoute;
+    const home = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/",
+      ...searchParams(shape),
+      component: function Home(): ReactNode {
+        seen.q = useSearchState(useRoute("/"), "q")[0];
+        return null;
+      },
+    });
+    const redirecting = createRoute({
+      getParentRoute: () => rootRoute,
+      path: "/b",
+      ...searchParams(shape),
+      component: function Redirecting(): ReactNode {
+        const router = useRouter();
+        const setQ = useSearchState(useRoute("/b"), "q")[1];
+        useEffect(() => {
+          void setQ("rome");
+          void router.navigate({ to: "/" });
+        }, [router, setQ]);
+        return null;
+      },
+    });
+    const history = createMemoryHistory({ initialEntries: ["/"] });
+    const router = createRouter({ routeTree: rootRoute.addChildren([home, redirecting]), history });
+    const root = createRoot(document.createElement("div"));
+    roots.push(root);
+    await act(async () => {
+      await router.load();
+      root.render(<RouterProvider router={router} />);
+    });
+    await act(async () => {
+      void router.navigate({ to: "/b" });
+      await sleep(60);
+    });
+    expect(router.state.location.href).toBe("/");
+    expect(seen.q).toBeUndefined();
   });
 });
 
